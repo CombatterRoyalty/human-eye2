@@ -1,0 +1,609 @@
+
+<!DOCTYPE html>
+<html>
+<head>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:radial-gradient(ellipse at 50% 40%,#c8c8cc 0%,#a0a0a8 40%,#808088 100%);min-height:100vh;font-family:'Helvetica Neue',sans-serif}
+#wrap{width:100%;max-width:860px;margin:0 auto;padding:10px}
+
+/* scene */
+#scene{position:relative;width:100%;height:500px;display:flex;align-items:center;justify-content:center}
+#eye-canvas{position:absolute;top:0;left:0;width:100%;height:100%;cursor:grab}
+#eye-canvas:active{cursor:grabbing}
+
+/* labels — no text, just glowing dots */
+.lbl{position:absolute;transform:translate(-50%,-50%);pointer-events:auto;cursor:pointer;z-index:10}
+.lbl-dot{width:11px;height:11px;border-radius:50%;border:2px solid rgba(255,255,255,0.9);background:rgba(255,255,255,0.25);backdrop-filter:blur(2px);box-shadow:0 0 0 2px rgba(255,255,255,0.15),0 0 12px rgba(255,255,255,0.4);transition:all .2s;animation:pulse 2.5s ease-in-out infinite}
+.lbl:hover .lbl-dot{background:rgba(255,220,80,0.7);border-color:#ffd040;box-shadow:0 0 0 3px rgba(255,208,60,0.3),0 0 18px rgba(255,200,40,0.8);transform:scale(1.4)}
+.lbl-line{position:absolute;background:rgba(255,255,255,0.35);height:1px;transform-origin:0 50%;pointer-events:none}
+.lbl-name{position:absolute;background:rgba(0,0,0,0.0);color:rgba(255,255,255,0);font-size:0px;pointer-events:none}
+@keyframes pulse{0%,100%{box-shadow:0 0 0 2px rgba(255,255,255,0.15),0 0 10px rgba(255,255,255,0.3)}50%{box-shadow:0 0 0 4px rgba(255,255,255,0.25),0 0 18px rgba(255,255,255,0.55)}}
+
+/* info card */
+#info-card{position:absolute;bottom:12px;left:50%;transform:translateX(-50%);width:88%;max-width:500px;background:rgba(8,12,24,0.88);border:1px solid rgba(100,160,255,0.3);border-radius:10px;padding:10px 14px;backdrop-filter:blur(12px);z-index:20;transition:opacity .3s;opacity:0;pointer-events:none}
+#info-card.show{opacity:1;pointer-events:auto}
+#ic-title{font-size:13px;font-weight:600;color:#88ccff;margin-bottom:4px}
+#ic-body{font-size:11px;color:#b0c4e0;line-height:1.6}
+#ic-close{position:absolute;top:6px;right:10px;font-size:14px;color:#446;cursor:pointer;color:#7a9acc}
+#ic-close:hover{color:#fff}
+
+/* controls */
+#ctrls{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:6px}
+.ctrl-btn{padding:5px 12px;font-size:11px;background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.2);border-radius:20px;color:rgba(255,255,255,0.8);cursor:pointer;transition:.2s;backdrop-filter:blur(4px)}
+.ctrl-btn:hover,.ctrl-btn.on{background:rgba(100,160,255,0.2);border-color:rgba(100,160,255,0.6);color:#aad4ff}
+
+/* tab hint */
+#hint{text-align:center;font-size:10px;color:rgba(255,255,255,0.35);margin-top:4px}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="scene">
+    <canvas id="eye-canvas"></canvas>
+    <div id="labels-host"></div>
+    <div id="info-card">
+      <span id="ic-close" onclick="closeCard()">✕</span>
+      <div id="ic-title"></div>
+      <div id="ic-body"></div>
+    </div>
+  </div>
+  <div id="ctrls">
+    <button class="ctrl-btn" onclick="rotY(-25)">◀ Rotate</button>
+    <button class="ctrl-btn" onclick="rotY(25)">Rotate ▶</button>
+    <button class="ctrl-btn" onclick="rotX(-20)">▲ Tilt</button>
+    <button class="ctrl-btn" onclick="rotX(20)">▼ Tilt</button>
+    <button class="ctrl-btn on" id="btn-cut" onclick="toggleCut()">Cross-section: ON</button>
+    <button class="ctrl-btn" onclick="resetCam()">Reset View</button>
+  </div>
+  <p id="hint">Drag to rotate · Scroll to zoom · Click glowing dots for explanations</p>
+</div>
+
+<script>
+const canvas = document.getElementById('eye-canvas');
+const ctx = canvas.getContext('2d');
+const scene = document.getElementById('scene');
+const host = document.getElementById('labels-host');
+
+let angleY = -0.32, angleX = 0.22, zoom = 1;
+let dragging = false, lx = 0, ly = 0;
+let crossSection = true;
+
+// ---- Part data ----
+const PARTS = {
+  cornea:      { color:'#9bdfff', label:'Cornea',               info:'The transparent front dome of the eye. It is the primary refracting surface, bending incoming light rays with a power of ~43 diopters (~65% of total). It has no blood vessels — nourished by tears and aqueous humor. Its 5-layer structure (epithelium, Bowman\'s, stroma, Descemet\'s, endothelium) maintains perfect clarity.' },
+  iris:        { color:'#3366cc', label:'Iris',                  info:'The colored muscular diaphragm that controls pupil size. Two muscle groups work against each other: the sphincter pupillae (circular, constricts) and dilator pupillae (radial, dilates). Pupil ranges from 2mm in bright light to 8mm in dark. Contains melanin pigment — more melanin = brown/dark eyes, less = blue/green.' },
+  pupil:       { color:'#030508', label:'Pupil',                 info:'Not a structure but an aperture — a hole through the iris. It appears black because light entering is absorbed inside the eye. Its size is reflexively controlled by the autonomic nervous system. In retinal photography a flash causes "red-eye" as light reflects off blood vessels in the back of the eye.' },
+  lens:        { color:'#d4f0a0', label:'Crystalline Lens',      info:'A transparent, flexible biconvex structure sitting behind the iris. It is made of concentric layers of crystallin proteins packed in elongated fiber cells — like an onion. Ciliary muscles change its shape for accommodation: thicker for near (more power), flatter for far (less power). It adds ~18-20 diopters of variable power. Hardens with age causing presbyopia.' },
+  ciliary:     { color:'#c87820', label:'Ciliary Body & Muscles',info:'A ring of smooth muscle encircling the lens, connected via zonular fibers (suspensory ligaments). When muscles CONTRACT → zonules relax → lens becomes rounder/thicker (near focus). When muscles RELAX → zonules pull taut → lens flattens (far focus). The ciliary body also produces aqueous humor at the rate of ~2–3 µL/min.' },
+  zonules:     { color:'#e8c060', label:'Zonular Fibers (Suspensory Ligaments)', info:'Hundreds of thin but strong collagen fiber strands stretching from the ciliary body to the lens equator. They hold the lens in position and transmit the force of ciliary muscle movement. When zonules are lax (ciliary contracted), the elastic lens springs into a thick, rounded shape for near focus.' },
+  aqueous:     { color:'#5599dd', label:'Aqueous Humor',         info:'A clear, watery fluid filling the anterior (in front of iris) and posterior (behind iris, in front of lens) chambers. Produced by the ciliary body, it flows through the pupil into the anterior chamber and drains at the trabecular meshwork near the corneal-iris angle. It supplies nutrients/oxygen to the avascular cornea and lens, and its production/drainage balance controls intraocular pressure (IOP, normal: 10–21 mmHg).' },
+  vitreous:    { color:'#1a3d5c', label:'Vitreous Humor',        info:'A gel-like transparent substance filling the large posterior chamber (~4 mL, ~80% of eye volume). Composed of 99% water, collagen fibrils, and hyaluronic acid chains that form a hydrated network. It transmits light without scattering, maintains the eye\'s spherical shape, and cushions the retina. As we age it liquefies and collapses — the collagen clumps together as "floaters" (muscae volitantes) drifting in our vision.' },
+  retina:      { color:'#cc2233', label:'Retina',                info:'A thin (~0.5mm), light-sensitive neural tissue lining the back 2/3 of the eye. Contains ~120 million rod cells (grayscale, dim light, peripheral vision) and ~6 million cone cells (3 types: L/M/S for red/green/blue — color and fine detail). The rods and cones convert photons into electrical signals via the phototransduction cascade involving rhodopsin (rods) and photopsins (cones). The signals are processed through bipolar and ganglion cells before leaving via the optic nerve.' },
+  macula:      { color:'#ff7733', label:'Macula & Fovea',        info:'A 5mm oval region at the center of the retina, slightly lateral to the optic disc. The fovea (1.5mm) at its center has the highest density of cone cells (~150,000/mm²) and zero rods — providing the sharpest, most color-rich central vision (20/20 vision and beyond). The fovea has a slight pit shape, with the inner layers pushed aside so light hits cones directly with minimal scattering.' },
+  optic_disc:  { color:'#dd4488', label:'Optic Disc (Blind Spot)',info:'Where the optic nerve exits the eye — there are zero photoreceptors here, creating the physiological blind spot (~15° nasal from fixation). Yet we don\'t notice it: the brain fills it in using surrounding information. You can find it: close your right eye, focus left eye on a cross, and a dot to the right disappears at ~30cm. It appears as a pale oval disc in fundus photography.' },
+  optic_nerve: { color:'#aa2255', label:'Optic Nerve',           info:'A cable of ~1.2 million myelinated axons carrying visual signals from retinal ganglion cells to the brain. The two optic nerves partially cross at the optic chiasma: fibers from the nasal retina cross to the opposite side (so each hemisphere processes the opposite visual field). Signals then travel via the optic tract to the lateral geniculate nucleus (LGN) and on to the primary visual cortex (V1) in the occipital lobe.' },
+  choroid:     { color:'#8a1a0a', label:'Choroid',               info:'A highly vascularized layer (0.1–0.2mm) between the retina and sclera. Contains the densest capillary network in the body, providing oxygen and nutrients to the outer retinal layers (photoreceptors). Its dark melanin pigment absorbs stray light to prevent internal reflections that would blur images. It is continuous with the ciliary body and iris, collectively forming the uveal tract.' },
+  sclera:      { color:'#e8e2d0', label:'Sclera',                info:'The tough, opaque, white outer coat of the eyeball, ~1mm thick. Made of densely packed, randomly arranged collagen fibers — this random arrangement scatters light (making it white/opaque), unlike the regular parallel arrangement in the cornea (making it transparent). Houses and protects the inner structures. The extraocular muscles insert into the sclera to move the eyeball. Becomes bluish if thin (osteogenesis imperfecta).' },
+  blood_vessel:{ color:'#dd3333', label:'Blood Vessels (Retinal)',info:'The central retinal artery enters through the optic nerve and branches across the inner retinal surface into a dense capillary network visible in fundus photos. The pattern of branching is unique to each individual — more unique than a fingerprint. The arteries appear lighter red, veins darker. The macula/fovea has a foveal avascular zone — no vessels to block photons from reaching cones.' },
+};
+
+// ---- 3D math ----
+function rotatePoint(x,y,z,ax,ay){
+  let cy=Math.cos(ay),sy=Math.sin(ay),cx2=Math.cos(ax),sx=Math.sin(ax);
+  let x1=x*cy+z*sy, z1=-x*sy+z*cy;
+  let y1=y*cx2-z1*sx, z2=y*sy*0+z1*cx2+y*sx;
+  return{x:x1,y:y1,z:z2};
+}
+function proj(x,y,z,W,H){
+  let s=800/(800+z);
+  return{px:W/2+x*s,py:H/2+y*s,s};
+}
+
+// ---- Canvas draw ----
+function draw(){
+  const W=canvas.offsetWidth||800, H=canvas.offsetHeight||500;
+  canvas.width=W; canvas.height=H;
+  const cx=W/2, cy=H/2;
+  const R=Math.min(W,H)*0.36*zoom;
+
+  // BG — nothing (body bg handles it)
+  ctx.clearRect(0,0,W,H);
+
+  // We'll draw the eye as overlapping filled shapes to look photorealistic
+  // Order: sclera shell → choroid → vitreous gel → retina vessels → retina → macula → optic disc → optic nerve →
+  //        ciliary ring → zonules → lens → aqueous → iris → pupil → cornea dome → highlights
+
+  // Helper: draw 3D ellipse stroke
+  function ellipse3d(ox,oy,oz,rw,rh,rz,segs,startA,endA,fillCol,strokeCol,alpha,lw){
+    ctx.save();
+    ctx.globalAlpha=alpha;
+    ctx.beginPath();
+    let sa=startA??0, ea=endA??Math.PI*2;
+    for(let i=0;i<=segs;i++){
+      let t=sa+(ea-sa)*(i/segs);
+      let lx=ox+rw*Math.cos(t), ly=oy+rh*Math.sin(t), lz=oz+rz*Math.sin(t)*0.3;
+      let r=rotatePoint(lx,ly,lz,angleX,angleY);
+      let pp=proj(r.x,r.y,r.z,W,H);
+      let px=pp.px, py=pp.py;
+      if(i===0) ctx.moveTo(px,py); else ctx.lineTo(px,py);
+    }
+    if(fillCol){ctx.fillStyle=fillCol;ctx.fill();}
+    if(strokeCol){ctx.strokeStyle=strokeCol;ctx.lineWidth=lw||1;ctx.stroke();}
+    ctx.restore();
+  }
+
+  function pt3d(x,y,z){
+    let r=rotatePoint(x*R/120,y*R/120,z*R/120,angleX,angleY);
+    return proj(r.x,r.y,r.z,W,H);
+  }
+
+  // ===== SCLERA — white shell =====
+  let scGrad=ctx.createRadialGradient(cx-R*0.15,cy-R*0.15,R*0.05,cx,cy,R*1.05);
+  scGrad.addColorStop(0,'#f2efe4');
+  scGrad.addColorStop(0.55,'#ddd8c4');
+  scGrad.addColorStop(0.85,'#c8c0a8');
+  scGrad.addColorStop(1,'#a89878');
+  ctx.beginPath();
+  ctx.ellipse(cx,cy,R,R*0.98,0,0,Math.PI*2);
+  ctx.fillStyle=scGrad; ctx.fill();
+  // subtle vein tint on sclera surface
+  ctx.beginPath();
+  ctx.ellipse(cx,cy,R,R*0.98,0,0,Math.PI*2);
+  ctx.strokeStyle='rgba(220,180,160,0.15)'; ctx.lineWidth=R*0.04; ctx.stroke();
+
+  // ===== CROSS SECTION clip (left half) =====
+  if(crossSection){
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(cx,0,W,H);
+    ctx.clip();
+  }
+
+  // ===== CHOROID layer =====
+  ctx.beginPath();
+  ctx.ellipse(cx,cy,R*0.93,R*0.91,0,0,Math.PI*2);
+  let chGrad=ctx.createRadialGradient(cx,cy,0,cx,cy,R*0.93);
+  chGrad.addColorStop(0,'#1a0404');
+  chGrad.addColorStop(0.7,'#2d0808');
+  chGrad.addColorStop(1,'#5a1010');
+  ctx.fillStyle=chGrad; ctx.fill();
+
+  // ===== VITREOUS HUMOR — beautiful gel effect =====
+  let vitGrad=ctx.createRadialGradient(cx,cy,0,cx,cy,R*0.88);
+  vitGrad.addColorStop(0,'rgba(200,230,255,0.08)');
+  vitGrad.addColorStop(0.3,'rgba(140,190,240,0.12)');
+  vitGrad.addColorStop(0.65,'rgba(80,140,200,0.18)');
+  vitGrad.addColorStop(0.85,'rgba(40,80,140,0.28)');
+  vitGrad.addColorStop(1,'rgba(20,50,100,0.4)');
+  ctx.beginPath();
+  ctx.ellipse(cx,cy,R*0.88,R*0.86,0,0,Math.PI*2);
+  ctx.fillStyle=vitGrad; ctx.fill();
+
+  // Gel fiber strands in vitreous
+  ctx.save();
+  ctx.globalAlpha=0.06;
+  for(let i=0;i<22;i++){
+    let ang=i*(Math.PI*2/22);
+    let x1=cx+R*0.1*Math.cos(ang+0.3), y1=cy+R*0.1*Math.sin(ang+0.3);
+    let x2=cx+R*0.72*Math.cos(ang), y2=cy+R*0.72*Math.sin(ang);
+    let mx=cx+R*0.4*Math.cos(ang+0.8), my=cy+R*0.4*Math.sin(ang-0.5);
+    ctx.beginPath();
+    ctx.moveTo(x1,y1);
+    ctx.quadraticCurveTo(mx,my,x2,y2);
+    ctx.strokeStyle=`hsl(${200+i*5},60%,75%)`;
+    ctx.lineWidth=0.5;
+    ctx.stroke();
+  }
+  // collagen mesh shimmer
+  for(let i=0;i<12;i++){
+    let ang=i*(Math.PI*2/12)+0.4;
+    ctx.beginPath();
+    ctx.arc(cx+R*0.35*Math.cos(ang), cy+R*0.35*Math.sin(ang), R*0.06, 0, Math.PI*2);
+    ctx.strokeStyle='rgba(180,220,255,1)';
+    ctx.lineWidth=0.3;
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // ===== RETINA — deep red lining =====
+  ctx.save();
+  ctx.beginPath();
+  ctx.ellipse(cx,cy,R*0.89,R*0.87,0,Math.PI*0.32,Math.PI*1.68);
+  ctx.strokeStyle='rgba(190,40,40,0.85)';
+  ctx.lineWidth=R*0.055;
+  ctx.stroke();
+  // subtle retinal orange tinge
+  ctx.beginPath();
+  ctx.ellipse(cx,cy,R*0.87,R*0.85,0,Math.PI*0.38,Math.PI*1.62);
+  ctx.strokeStyle='rgba(160,80,20,0.3)';
+  ctx.lineWidth=R*0.03;
+  ctx.stroke();
+  ctx.restore();
+
+  // ===== BLOOD VESSELS on retina =====
+  ctx.save();
+  ctx.globalAlpha=0.75;
+  // Main vessels radiating from optic disc
+  const onPt=pt3d(72,-18,-88);
+  function vessel(toX,toY,toZ,col,lw,curveX,curveY,curveZ){
+    let tp=pt3d(toX,toY,toZ);
+    let cp=pt3d(curveX,curveY,curveZ);
+    ctx.beginPath();
+    ctx.moveTo(onPt.px,onPt.py);
+    ctx.quadraticCurveTo(cp.px,cp.py,tp.px,tp.py);
+    ctx.strokeStyle=col;
+    ctx.lineWidth=lw*(R/120);
+    ctx.stroke();
+    // capillary branches
+    ctx.lineWidth=(lw*0.5)*(R/120);
+    let bx=(tp.px+cp.px)/2, by=(tp.py+cp.py)/2;
+    ctx.beginPath();
+    ctx.moveTo(bx,by);
+    ctx.lineTo(bx+15*(R/120)*Math.cos(0.8),by+10*(R/120)*Math.sin(0.8));
+    ctx.stroke();
+  }
+  // arteries (bright red)
+  vessel(20,60,-82,'#e83030',2.2, 48,28,-88);
+  vessel(-10,75,-72,'#e84040',1.8, 32,55,-84);
+  vessel(50,55,-80,'#cc2828',1.5, 60,35,-86);
+  vessel(40,-55,-80,'#e03030',1.8, 58,-30,-86);
+  vessel(10,-70,-72,'#dd3333',2.0, 40,-48,-82);
+  vessel(-30,-60,-74,'#cc2020',1.5, 20,-55,-80);
+  vessel(-60,-30,-72,'#e03838',1.4, -30,-40,-80);
+  vessel(-70,20,-68,'#cc2828',1.4, -48,15,-78);
+  // veins (dark red-purple)
+  vessel(30,45,-84,'#8a1818',1.8, 50,22,-88);
+  vessel(-20,62,-76,'#7a1010',1.6, 18,50,-84);
+  vessel(45,-40,-82,'#891818',1.6, 58,-15,-86);
+  vessel(-50,40,-75,'#7a1010',1.4, -30,35,-82);
+  ctx.restore();
+
+  // ===== MACULA / FOVEA =====
+  let macPt=pt3d(58,12,-82);
+  let macGrad=ctx.createRadialGradient(macPt.px,macPt.py,0,macPt.px,macPt.py,R*0.08);
+  macGrad.addColorStop(0,'rgba(255,120,40,0.7)');
+  macGrad.addColorStop(0.4,'rgba(200,60,30,0.5)');
+  macGrad.addColorStop(1,'rgba(150,20,20,0)');
+  ctx.beginPath();
+  ctx.arc(macPt.px,macPt.py,R*0.08,0,Math.PI*2);
+  ctx.fillStyle=macGrad; ctx.fill();
+  // foveal reflex
+  ctx.beginPath();
+  ctx.arc(macPt.px-R*0.01,macPt.py-R*0.01,R*0.018,0,Math.PI*2);
+  ctx.fillStyle='rgba(255,200,150,0.35)'; ctx.fill();
+
+  // ===== OPTIC DISC (pale oval) =====
+  let odPt=pt3d(72,-18,-88);
+  let odGrad=ctx.createRadialGradient(odPt.px,odPt.py,0,odPt.px,odPt.py,R*0.07);
+  odGrad.addColorStop(0,'rgba(230,200,160,0.9)');
+  odGrad.addColorStop(0.5,'rgba(180,140,100,0.6)');
+  odGrad.addColorStop(1,'rgba(140,80,50,0)');
+  ctx.beginPath();
+  ctx.ellipse(odPt.px,odPt.py,R*0.065,R*0.075,0,0,Math.PI*2);
+  ctx.fillStyle=odGrad; ctx.fill();
+
+  // ===== OPTIC NERVE =====
+  let onEnd=pt3d(110,-30,-120);
+  ctx.save();
+  ctx.globalAlpha=0.85;
+  let onGrad=ctx.createLinearGradient(odPt.px,odPt.py,onEnd.px,onEnd.py);
+  onGrad.addColorStop(0,'#cc3366');
+  onGrad.addColorStop(1,'#881133');
+  ctx.beginPath();
+  ctx.moveTo(odPt.px-R*0.05,odPt.py-R*0.04);
+  ctx.bezierCurveTo(odPt.px+R*0.05,odPt.py+R*0.05,onEnd.px-R*0.06,onEnd.py-R*0.04,onEnd.px,onEnd.py);
+  ctx.lineWidth=R*0.085;
+  ctx.strokeStyle=onGrad;
+  ctx.lineCap='round';
+  ctx.stroke();
+  // nerve sheath
+  ctx.lineWidth=R*0.1;
+  ctx.strokeStyle='rgba(80,20,40,0.4)';
+  ctx.stroke();
+  ctx.restore();
+
+  // ===== CILIARY BODY =====
+  ctx.save();
+  for(let s of[-1,1]){
+    let cPt=pt3d(-42,s*65,5);
+    let cGrad=ctx.createRadialGradient(cPt.px,cPt.py,0,cPt.px,cPt.py,R*0.12);
+    cGrad.addColorStop(0,'rgba(230,160,40,0.9)');
+    cGrad.addColorStop(0.5,'rgba(180,100,20,0.7)');
+    cGrad.addColorStop(1,'rgba(120,60,10,0)');
+    ctx.beginPath();
+    ctx.arc(cPt.px,cPt.py,R*0.12,0,Math.PI*2);
+    ctx.fillStyle=cGrad; ctx.fill();
+    // muscle ridges (ciliary processes)
+    for(let i=0;i<8;i++){
+      let ang=i*(Math.PI/8)-Math.PI/4+s*Math.PI/2;
+      ctx.beginPath();
+      ctx.arc(cPt.px+R*0.05*Math.cos(ang),cPt.py+R*0.05*Math.sin(ang),R*0.018,0,Math.PI*2);
+      ctx.fillStyle='rgba(200,130,30,0.5)'; ctx.fill();
+    }
+  }
+  ctx.restore();
+
+  // ===== ZONULES — delicate fiber strands =====
+  ctx.save();
+  let lPt=pt3d(-24,0,8);
+  for(let i=-5;i<=5;i++){
+    let frac=i/5;
+    let ang=frac*Math.PI*0.4;
+    for(let s of[-1,1]){
+      let cil=pt3d(-42,s*60+frac*s*10,5);
+      let lEdge=pt3d(-24+frac*4,s*38+frac*s*4,8);
+      ctx.beginPath();
+      ctx.moveTo(lEdge.px,lEdge.py);
+      ctx.lineTo(cil.px,cil.py);
+      ctx.strokeStyle=`rgba(230,200,80,${0.35-Math.abs(frac)*0.15})`;
+      ctx.lineWidth=0.6*(R/120);
+      ctx.stroke();
+    }
+  }
+  ctx.restore();
+
+  // ===== LENS — biconvex, glassy =====
+  ctx.save();
+  let lensGrad=ctx.createRadialGradient(lPt.px-R*0.04,lPt.py-R*0.04,0,lPt.px,lPt.py,R*0.32);
+  lensGrad.addColorStop(0,'rgba(240,255,200,0.92)');
+  lensGrad.addColorStop(0.3,'rgba(210,240,160,0.75)');
+  lensGrad.addColorStop(0.7,'rgba(170,210,120,0.55)');
+  lensGrad.addColorStop(1,'rgba(120,180,80,0.2)');
+  ctx.beginPath();
+  ctx.ellipse(lPt.px,lPt.py,R*0.19,R*0.31,0,0,Math.PI*2);
+  ctx.fillStyle=lensGrad;
+  ctx.fill();
+  // lens layered rings (nuclear/cortical zones)
+  for(let r=0;r<4;r++){
+    ctx.beginPath();
+    ctx.ellipse(lPt.px,lPt.py,R*(0.05+r*0.035),R*(0.09+r*0.055),0,0,Math.PI*2);
+    ctx.strokeStyle=`rgba(180,230,120,${0.12-r*0.02})`;
+    ctx.lineWidth=0.7*(R/120);
+    ctx.stroke();
+  }
+  // lens specular
+  ctx.beginPath();
+  ctx.ellipse(lPt.px-R*0.05,lPt.py-R*0.08,R*0.055,R*0.025,Math.PI*(-0.3),0,Math.PI*2);
+  ctx.fillStyle='rgba(255,255,255,0.45)'; ctx.fill();
+  ctx.restore();
+
+  // ===== AQUEOUS HUMOR — front chambers =====
+  ctx.save();
+  let aqGrad=ctx.createRadialGradient(lPt.px,lPt.py,0,lPt.px,lPt.py,R*0.45);
+  aqGrad.addColorStop(0,'rgba(140,200,255,0.06)');
+  aqGrad.addColorStop(0.6,'rgba(100,170,240,0.12)');
+  aqGrad.addColorStop(1,'rgba(60,130,210,0.22)');
+  ctx.beginPath();
+  ctx.ellipse(lPt.px,lPt.py,R*0.4,R*0.42,0,0,Math.PI*2);
+  ctx.fillStyle=aqGrad; ctx.fill();
+  ctx.restore();
+
+  if(crossSection) ctx.restore(); // end clip
+
+  // ===== IRIS (front, always visible) =====
+  let irPt=pt3d(-80,0,8);
+  // Iris base
+  let irGrad=ctx.createRadialGradient(irPt.px,irPt.py,R*0.1,irPt.px,irPt.py,R*0.4);
+  irGrad.addColorStop(0,'#1a3a88');
+  irGrad.addColorStop(0.3,'#2244aa');
+  irGrad.addColorStop(0.65,'#2a4acc');
+  irGrad.addColorStop(0.88,'#1e3a9a');
+  irGrad.addColorStop(1,'#0d1e55');
+  ctx.beginPath();
+  ctx.arc(irPt.px,irPt.py,R*0.39,0,Math.PI*2);
+  ctx.fillStyle=irGrad; ctx.fill();
+  // Iris texture — radial fibers
+  ctx.save();
+  for(let i=0;i<36;i++){
+    let ang=i*(Math.PI*2/36);
+    ctx.beginPath();
+    ctx.moveTo(irPt.px+R*0.11*Math.cos(ang), irPt.py+R*0.11*Math.sin(ang));
+    ctx.lineTo(irPt.px+R*0.36*Math.cos(ang), irPt.py+R*0.36*Math.sin(ang));
+    ctx.strokeStyle=`rgba(${60+i%3*20},${80+i%5*15},${160+i%4*15},0.18)`;
+    ctx.lineWidth=1.2*(R/120);
+    ctx.stroke();
+  }
+  // Iris crypts & collarette
+  ctx.beginPath();
+  ctx.arc(irPt.px,irPt.py,R*0.2,0,Math.PI*2);
+  ctx.strokeStyle='rgba(180,200,255,0.18)'; ctx.lineWidth=1.5*(R/120); ctx.stroke();
+  for(let i=0;i<18;i++){
+    let ang=i*(Math.PI*2/18);
+    ctx.beginPath();
+    ctx.arc(irPt.px+R*0.27*Math.cos(ang),irPt.py+R*0.27*Math.sin(ang),R*0.025,0,Math.PI*2);
+    ctx.strokeStyle='rgba(30,60,160,0.25)'; ctx.lineWidth=0.6*(R/120); ctx.stroke();
+  }
+  ctx.restore();
+
+  // ===== PUPIL =====
+  let pupGrad=ctx.createRadialGradient(irPt.px,irPt.py,0,irPt.px,irPt.py,R*0.13);
+  pupGrad.addColorStop(0,'#000000');
+  pupGrad.addColorStop(0.7,'#010204');
+  pupGrad.addColorStop(1,'rgba(0,0,0,0.9)');
+  ctx.beginPath();
+  ctx.arc(irPt.px,irPt.py,R*0.13,0,Math.PI*2);
+  ctx.fillStyle=pupGrad; ctx.fill();
+
+  // ===== CORNEA — crystal clear dome =====
+  // front surface highlight
+  ctx.save();
+  let cornGrad=ctx.createRadialGradient(irPt.px-R*0.08,irPt.py-R*0.08,0,irPt.px,irPt.py,R*0.45);
+  cornGrad.addColorStop(0,'rgba(255,255,255,0.18)');
+  cornGrad.addColorStop(0.25,'rgba(200,230,255,0.10)');
+  cornGrad.addColorStop(0.6,'rgba(140,190,255,0.05)');
+  cornGrad.addColorStop(1,'rgba(80,140,220,0.0)');
+  ctx.beginPath();
+  ctx.arc(irPt.px,irPt.py,R*0.44,0,Math.PI*2);
+  ctx.fillStyle=cornGrad; ctx.fill();
+  // Corneal edge arc (transparent shell)
+  ctx.beginPath();
+  ctx.arc(irPt.px,irPt.py,R*0.44,Math.PI*0.6,Math.PI*1.4, true);
+  ctx.strokeStyle='rgba(160,210,255,0.55)';
+  ctx.lineWidth=2.5*(R/120);
+  ctx.stroke();
+  // corneal limbal ring (dark ring at iris edge)
+  ctx.beginPath();
+  ctx.arc(irPt.px,irPt.py,R*0.39,0,Math.PI*2);
+  ctx.strokeStyle='rgba(10,20,60,0.55)';
+  ctx.lineWidth=1.5*(R/120);
+  ctx.stroke();
+  ctx.restore();
+
+  // ===== SCLERA SURFACE HIGHLIGHTS & BLOOD VESSELS =====
+  // Surface redness / vessels on white of eye
+  ctx.save();
+  ctx.globalAlpha=0.4;
+  let svAngles=[0.3,0.8,1.4,1.9,2.5,3.0,3.6,4.2,4.8,5.4,5.9];
+  svAngles.forEach((ang,i)=>{
+    let r1=R*0.5, r2=R*0.9;
+    let x1=cx+r1*Math.cos(ang), y1=cy+r1*Math.sin(ang);
+    let x2=cx+r2*Math.cos(ang+0.15), y2=cy+r2*Math.sin(ang+0.15);
+    let bx=cx+R*0.7*Math.cos(ang+0.4), by=cy+R*0.7*Math.sin(ang-0.2);
+    ctx.beginPath();
+    ctx.moveTo(x1,y1);
+    ctx.quadraticCurveTo(bx,by,x2,y2);
+    ctx.strokeStyle=i%3===0?'rgba(220,80,80,0.55)':'rgba(200,120,100,0.3)';
+    ctx.lineWidth=(i%2===0?1.4:0.8)*(R/120);
+    ctx.stroke();
+  });
+  ctx.restore();
+
+  // ===== OUTER SPECULARS on sclera =====
+  ctx.save();
+  ctx.globalAlpha=0.5;
+  let spGrad=ctx.createRadialGradient(cx-R*0.45,cy-R*0.4,0,cx-R*0.45,cy-R*0.4,R*0.3);
+  spGrad.addColorStop(0,'rgba(255,255,255,0.55)');
+  spGrad.addColorStop(1,'rgba(255,255,255,0)');
+  ctx.beginPath();
+  ctx.ellipse(cx-R*0.45,cy-R*0.4,R*0.22,R*0.14,Math.PI*(-0.25),0,Math.PI*2);
+  ctx.fillStyle=spGrad; ctx.fill();
+  ctx.restore();
+
+  // ===== CORNEA SPECULAR =====
+  ctx.save();
+  let cspGrad=ctx.createRadialGradient(irPt.px-R*0.1,irPt.py-R*0.12,0,irPt.px-R*0.06,irPt.py-R*0.08,R*0.18);
+  cspGrad.addColorStop(0,'rgba(255,255,255,0.82)');
+  cspGrad.addColorStop(0.3,'rgba(220,240,255,0.4)');
+  cspGrad.addColorStop(1,'rgba(180,210,255,0)');
+  ctx.beginPath();
+  ctx.ellipse(irPt.px-R*0.1,irPt.py-R*0.12,R*0.075,R*0.04,Math.PI*(-0.4),0,Math.PI*2);
+  ctx.fillStyle=cspGrad; ctx.fill();
+  // catch light
+  ctx.beginPath();
+  ctx.arc(irPt.px-R*0.12,irPt.py-R*0.14,R*0.02,0,Math.PI*2);
+  ctx.fillStyle='rgba(255,255,255,0.92)'; ctx.fill();
+  ctx.restore();
+
+  // ===== cross-section cut plane surface (if on) =====
+  if(crossSection){
+    ctx.save();
+    ctx.globalAlpha=0.08;
+    ctx.beginPath();
+    ctx.rect(cx,cy-R,1,R*2);
+    ctx.strokeStyle='rgba(255,255,255,0.5)'; ctx.lineWidth=1; ctx.stroke();
+    ctx.restore();
+  }
+
+  updateLabels(R, cx, cy, W, H);
+}
+
+// ---- Label positions (3D coords) ----
+const LABEL_DEFS = [
+  { key:'cornea',       x:-118, y:0,   z:12  },
+  { key:'iris',         x:-95,  y:42,  z:6   },
+  { key:'pupil',        x:-88,  y:0,   z:10  },
+  { key:'lens',         x:-30,  y:-38, z:10  },
+  { key:'ciliary',      x:-50,  y:68,  z:5   },
+  { key:'zonules',      x:-58,  y:-55, z:6   },
+  { key:'aqueous',      x:-80,  y:-48, z:8   },
+  { key:'vitreous',     x:18,   y:-55, z:-15 },
+  { key:'retina',       x:75,   y:62,  z:-52 },
+  { key:'macula',       x:72,   y:12,  z:-80 },
+  { key:'optic_disc',   x:88,   y:-18, z:-82 },
+  { key:'optic_nerve',  x:108,  y:-28, z:-95 },
+  { key:'choroid',      x:55,   y:-75, z:-42 },
+  { key:'sclera',       x:5,    y:-108,z:-28 },
+  { key:'blood_vessel', x:30,   y:55,  z:-68 },
+];
+
+function updateLabels(R, cx, cy, W, H) {
+  host.innerHTML = '';
+  LABEL_DEFS.forEach(def => {
+    let r = rotatePoint(def.x*R/120, def.y*R/120, def.z*R/120, angleX, angleY);
+    let pp = proj(r.x, r.y, r.z, W, H);
+    // Skip if behind or out of view
+    if (r.z > R*0.3) return;
+    let px = pp.px/W*100, py = pp.py/H*100;
+    if (px<1||px>99||py<1||py>99) return;
+
+    let d = document.createElement('div');
+    d.className = 'lbl';
+    d.style.left = px+'%';
+    d.style.top = py+'%';
+    d.innerHTML = `<div class="lbl-dot"></div>`;
+    d.onclick = (e) => { e.stopPropagation(); showInfo(def.key); };
+    d.title = PARTS[def.key].label;
+    host.appendChild(d);
+  });
+}
+
+function showInfo(key) {
+  const p = PARTS[key];
+  document.getElementById('ic-title').textContent = p.label;
+  document.getElementById('ic-body').textContent = p.info;
+  document.getElementById('info-card').classList.add('show');
+}
+function closeCard() {
+  document.getElementById('info-card').classList.remove('show');
+}
+
+// ---- Drag to rotate ----
+const sceneEl = document.getElementById('scene');
+sceneEl.addEventListener('mousedown', e=>{dragging=true;lx=e.clientX;ly=e.clientY;});
+window.addEventListener('mouseup', ()=>dragging=false);
+window.addEventListener('mousemove', e=>{
+  if(!dragging) return;
+  angleY += (e.clientX-lx)*0.008; lx=e.clientX;
+  angleX += (e.clientY-ly)*0.008; ly=e.clientY;
+  angleX=Math.max(-0.65,Math.min(0.65,angleX));
+  angleY=Math.max(-1.1,Math.min(1.1,angleY));
+  draw();
+});
+sceneEl.addEventListener('touchstart',e=>{dragging=true;lx=e.touches[0].clientX;ly=e.touches[0].clientY;},{passive:true});
+window.addEventListener('touchend',()=>dragging=false);
+window.addEventListener('touchmove',e=>{
+  if(!dragging) return;
+  angleY+=(e.touches[0].clientX-lx)*0.008;lx=e.touches[0].clientX;
+  angleX+=(e.touches[0].clientY-ly)*0.008;ly=e.touches[0].clientY;
+  angleX=Math.max(-0.65,Math.min(0.65,angleX));
+  angleY=Math.max(-1.1,Math.min(1.1,angleY));
+  draw();
+},{passive:true});
+sceneEl.addEventListener('wheel',e=>{
+  e.preventDefault();
+  zoom=Math.max(0.6,Math.min(1.5,zoom-e.deltaY*0.001));
+  draw();
+},{passive:false});
+// click on scene bg = close card
+canvas.addEventListener('click',()=>closeCard());
+
+// ---- Control buttons ----
+function rotY(deg){angleY=Math.max(-1.1,Math.min(1.1,angleY+deg*Math.PI/180));draw();}
+function rotX(deg){angleX=Math.max(-0.65,Math.min(0.65,angleX+deg*Math.PI/180));draw();}
+function resetCam(){angleY=-0.32;angleX=0.22;zoom=1;draw();}
+function toggleCut(){
+  crossSection=!crossSection;
+  let btn=document.getElementById('btn-cut');
+  btn.textContent='Cross-section: '+(crossSection?'ON':'OFF');
+  btn.classList.toggle('on',crossSection);
+  draw();
+}
+
+// ---- Resize ----
+let ro=new ResizeObserver(()=>draw());
+ro.observe(scene);
+draw();
+</script>
+</body>
+</html>
